@@ -48,6 +48,11 @@ export function retiredDatabaseName(template: string): string {
   return derivedDatabaseName(template, "_pgbranch_old");
 }
 
+/** Text hashed into the advisory lock key that serialises snapshots of one template. */
+export function snapshotLockKey(template: string): string {
+  return `pgbranch:snapshot:${template}`;
+}
+
 /** Run a statement through the extended protocol, which cannot carry more than one command. */
 async function runSingle(client: Client, text: string, values: string[]) {
   const query = { text, values, queryMode: "extended" };
@@ -176,6 +181,20 @@ export async function snapshot(ctx: Context, options: SnapshotOptions = {}): Pro
   const retired = retiredDatabaseName(config.template);
 
   return withAdmin(ctx, async (admin) => {
+    // Two snapshots of the same template at once would trip over each other's
+    // temporary databases. The lock is held by this session and released when
+    // it ends, however it ends.
+    const lock = await admin.query<{ ok: boolean }>(
+      "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS ok",
+      [snapshotLockKey(config.template)],
+    );
+    if (lock.rows[0]?.ok !== true) {
+      throw new PgBranchError(
+        `Another "pgbranch snapshot" of "${config.template}" is already running. Wait for it to finish.`,
+        "PGBRANCH_BUSY",
+      );
+    }
+
     // --- Preflight: nothing below has side effects until the copy starts. ---
     if ((await getDatabase(admin, config.source)) === null) {
       throw new PgBranchError(`Source database "${config.source}" does not exist.`, "PGBRANCH_NOT_FOUND");

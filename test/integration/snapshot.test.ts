@@ -3,7 +3,12 @@ import { after, before, describe, it } from "node:test";
 import pg from "pg";
 import { PgBranchError } from "../../src/errors.ts";
 import { decodeMarker } from "../../src/metadata.ts";
-import { buildDatabaseName, retiredDatabaseName, snapshot } from "../../src/snapshot.ts";
+import {
+  buildDatabaseName,
+  retiredDatabaseName,
+  snapshot,
+  snapshotLockKey,
+} from "../../src/snapshot.ts";
 import {
   type Names,
   createSourceDatabase,
@@ -327,6 +332,27 @@ describe("snapshot", () => {
     } finally {
       await busy.end().catch(() => {});
     }
+  });
+
+  it("refuses to run while another snapshot of the same template is in progress", async () => {
+    const other = new pg.Client({ connectionString: adminUrl });
+    await other.connect();
+    try {
+      // Stand in for a concurrent run by holding the lock it would hold.
+      await other.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [
+        snapshotLockKey(names.template),
+      ]);
+      await assert.rejects(snapshot(testContext(adminUrl, fullConfig())), (err: Error) => {
+        assert.ok(err instanceof PgBranchError);
+        assert.equal(err.code, "PGBRANCH_BUSY");
+        return true;
+      });
+      assert.equal(await databaseExists(adminUrl, buildDatabaseName(names.template)), false);
+    } finally {
+      await other.end();
+    }
+    // Once the other session is gone the lock is free again.
+    await snapshot(testContext(adminUrl, fullConfig()));
   });
 
   it("fails clearly when the source does not exist", async () => {
