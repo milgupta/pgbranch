@@ -168,6 +168,12 @@ function checkDatabaseName(value: unknown, path: string, problems: string[]): st
     problems.push(`${path}: database names are limited to ${MAX_IDENTIFIER_BYTES} bytes`);
     return undefined;
   }
+  if (/[?#]/.test(value)) {
+    problems.push(
+      `${path}: database names containing "?" or "#" are not supported (they cannot be written in a connection URL)`,
+    );
+    return undefined;
+  }
   return value;
 }
 

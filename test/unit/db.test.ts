@@ -20,10 +20,20 @@ describe("connection URL helpers", () => {
     assert.equal(urlForDatabase("postgresql://u@h", "x"), "postgresql://u@h/x");
   });
 
-  it("urlForDatabase percent-encodes awkward names", () => {
-    const url = urlForDatabase("postgres://u:p@h/postgres", "odd name/#?");
-    assert.equal(url, "postgres://u:p@h/odd%20name%2F%23%3F");
-    assert.equal(databaseOfUrl(url), "odd name/#?");
+  it("urlForDatabase encodes awkward names the way node-postgres decodes them", () => {
+    const name = 'odd name"; DROP/x%41 é';
+    const url = urlForDatabase("postgres://u:p@h/postgres", name);
+    assert.equal(url, "postgres://u:p@h/odd%20name%22;%20DROP/x%2541%20%C3%A9");
+    assert.equal(databaseOfUrl(url), name);
+    // the credentials and host are not disturbed by a hostile name
+    assert.equal(new URL(url).hostname, "h");
+    assert.equal(new URL(url).password, "p");
+    assert.equal(new URL(url).search, "");
+  });
+
+  it("urlForDatabase refuses names that would end the URL path", () => {
+    assert.throws(() => urlForDatabase("postgres://u:p@h/postgres", "a?sslmode=disable"), /cannot be put in a connection URL/);
+    assert.throws(() => urlForDatabase("postgres://u:p@h/postgres", "a#b"), /cannot be put in a connection URL/);
   });
 
   it("databaseOfUrl defaults to postgres", () => {

@@ -29,17 +29,30 @@ export function createContext(
   };
 }
 
-/** The same server and credentials as `baseUrl`, but a different database. */
+/**
+ * The same server and credentials as `baseUrl`, but a different database.
+ *
+ * node-postgres decodes the path of a connection URL with decodeURI(), which
+ * leaves the escapes of reserved characters (%3B, %2F, ...) alone. So the
+ * name is encoded with encodeURI(), its exact inverse; libpq-style parsers
+ * read the result the same way. "?" and "#" would end the path and cannot be
+ * expressed at all, which is why the config refuses them in database names.
+ */
 export function urlForDatabase(baseUrl: string, database: string): string {
+  if (/[?#]/.test(database)) {
+    throw new PgBranchError(
+      `database name ${JSON.stringify(database)} contains "?" or "#", which cannot be put in a connection URL`,
+    );
+  }
   const url = new URL(baseUrl);
-  url.pathname = `/${encodeURIComponent(database)}`;
+  url.pathname = `/${encodeURI(database)}`;
   return url.toString();
 }
 
-/** The database a connection URL points at (`postgres` if it names none). */
+/** The database a connection URL points at, as node-postgres will read it. */
 export function databaseOfUrl(connectionUrl: string): string {
   const path = new URL(connectionUrl).pathname.replace(/^\//, "");
-  return path === "" ? "postgres" : decodeURIComponent(path);
+  return path === "" ? "postgres" : decodeURI(path);
 }
 
 /** Replace the password in a connection URL with asterisks. */

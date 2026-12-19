@@ -109,6 +109,8 @@ describe("validateConfig", () => {
     assertProblem({}, /^source: required/);
     assertProblem({ source: 5 }, /^source: expected a database name/);
     assertProblem({ source: "x".repeat(64) }, /^source: database names are limited to 63 bytes/);
+    assertProblem({ source: "app?x=1" }, /^source: database names containing "\?" or "#" are not supported/);
+    assertProblem({ source: "app", template: "tpl#1" }, /^template: database names containing/);
   });
 
   it("refuses connection strings and secrets in the file", () => {
