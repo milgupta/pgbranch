@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { compileRule, compileRules, statementValues } from "../../src/anonymise.ts";
+import {
+  compileRule,
+  compileRules,
+  FIRST_NAMES,
+  LAST_NAMES,
+  statementValues,
+} from "../../src/anonymise.ts";
 import { type Rule, validateConfig } from "../../src/config.ts";
 
 /** Run rules through real config validation, as the CLI would. */
@@ -145,5 +151,61 @@ describe("compileRule: hash, email, mask", () => {
     const st = compile({ column: "public.users.email", strategy: "email" });
     assert.deepEqual(statementValues(st, "s3cret-salt-value!"), ["s3cret-salt-value!", "example.com"]);
     assert.throws(() => statementValues(st, undefined), /needs a salt/);
+  });
+});
+
+describe("compileRule: name, phone, shuffle", () => {
+  const H = `sha256(convert_to($1::text || "full_name"::text, 'UTF8'))`;
+
+  it("name picks from fixed lists using bytes of the salted digest", () => {
+    const st = compile({ column: "public.users.full_name", strategy: "name" });
+    assert.equal(st.usesSalt, true);
+    assert.deepEqual(st.params, []);
+    assert.ok(st.sql.startsWith('UPDATE "public"."users" SET "full_name" = (ARRAY[\'Alex\', '));
+    assert.ok(
+      st.sql.includes(`]::text[])[1 + (get_byte(${H}, 0) * 256 + get_byte(${H}, 1)) % ${FIRST_NAMES.length}] || ' ' || (ARRAY['Ashdown', `),
+    );
+    assert.ok(
+      st.sql.endsWith(
+        `]::text[])[1 + (get_byte(${H}, 2) * 256 + get_byte(${H}, 3)) % ${LAST_NAMES.length}] WHERE "full_name" IS NOT NULL`,
+      ),
+    );
+  });
+
+  it("name can produce only a first or only a last name", () => {
+    const first = compile({ column: "public.users.full_name", strategy: "name", kind: "first" }).sql;
+    const last = compile({ column: "public.users.full_name", strategy: "name", kind: "last" }).sql;
+    assert.ok(first.includes("'Alex'") && !first.includes("'Ashdown'"));
+    assert.ok(last.includes("'Ashdown'") && !last.includes("'Alex'"));
+  });
+
+  it("the built-in name lists are plain, distinct words", () => {
+    for (const list of [FIRST_NAMES, LAST_NAMES]) {
+      assert.equal(new Set(list).size, list.length);
+      for (const n of list) assert.match(n, /^[A-Z][a-z]+$/);
+    }
+  });
+
+  it("phone derives seven digits in the 555 range from the digest", () => {
+    const st = compile({ column: "public.users.phone", strategy: "phone" });
+    assert.equal(
+      st.sql,
+      `UPDATE "public"."users" SET "phone" = '+1555' || lpad(((('x' || left(encode(sha256(convert_to($1::text || "phone"::text, 'UTF8')), 'hex'), 7))::bit(28)::int) % 10000000)::text, 7, '0') WHERE "phone" IS NOT NULL`,
+    );
+    assert.equal(st.usesSalt, true);
+  });
+
+  it("shuffle redistributes existing values in one statement", () => {
+    const st = compile({ column: "public.users.city", strategy: "shuffle" });
+    assert.equal(
+      st.sql,
+      'WITH pgbranch_rows AS (SELECT tableoid AS tid, ctid AS rid, row_number() OVER () AS rn FROM "public"."users"), ' +
+        'pgbranch_values AS (SELECT "city" AS val, row_number() OVER (ORDER BY random()) AS rn FROM "public"."users") ' +
+        'UPDATE "public"."users" AS pgbranch_target SET "city" = pgbranch_values.val ' +
+        "FROM pgbranch_rows JOIN pgbranch_values USING (rn) " +
+        "WHERE pgbranch_target.tableoid = pgbranch_rows.tid AND pgbranch_target.ctid = pgbranch_rows.rid",
+    );
+    assert.equal(st.usesSalt, false);
+    assert.deepEqual(st.params, []);
   });
 });
