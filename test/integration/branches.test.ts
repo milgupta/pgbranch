@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import pg from "pg";
-import { createBranch, getBranchUrl, resolveBranchDatabase } from "../../src/branches.ts";
+import {
+  createBranch,
+  deleteBranch,
+  getBranchUrl,
+  listBranches,
+  pruneBranches,
+  resolveBranchDatabase,
+} from "../../src/branches.ts";
 import { databaseOfUrl, urlForDatabase } from "../../src/db.ts";
 import { NotOwnedError, PgBranchError } from "../../src/errors.ts";
 import { decodeMarker } from "../../src/metadata.ts";
@@ -222,5 +229,117 @@ describe("url", () => {
 
   it("fails for a branch that does not exist", async () => {
     await assert.rejects(getBranchUrl(ctx(), "pr-999"), /Database ".*pr_999" does not exist/);
+  });
+});
+
+describe("list", () => {
+  it("lists owned branches with label, size, creation time and age", async () => {
+    const now = new Date("2026-03-04T10:00:00.000Z"); // three days after pr-900 below
+    await createBranch(ctx({ now: () => new Date("2026-03-01T10:00:00.000Z") }), "pr-900");
+    const { branches } = await listBranches(ctx({ now: () => now }));
+
+    const names_ = branches.map((b) => b.database);
+    assert.deepEqual(names_, [...names_].sort(), "sorted by database name");
+    for (const expected of ["pr_123", "pr_124", "pr_200", "pr_900", "feature_add_login"]) {
+      assert.ok(names_.includes(names.prefix + expected), expected);
+    }
+    assert.ok(!names_.includes(names.template) && !names_.includes(names.source));
+
+    const b = branches.find((x) => x.database === `${names.prefix}pr_900`)!;
+    assert.equal(b.label, "pr-900");
+    assert.equal(b.createdAt.toISOString(), "2026-03-01T10:00:00.000Z");
+    assert.equal(b.ageMs, 3 * 86_400_000);
+    assert.equal(b.from, names.template);
+    assert.ok(b.sizeBytes > 1_000_000, `a real size is reported (${b.sizeBytes})`);
+  });
+});
+
+describe("delete", () => {
+  it("drops the branch, terminating connections to that branch only", async () => {
+    const database = `${names.prefix}pr_124`;
+    const victim = new pg.Client({ connectionString: urlForDatabase(adminUrl, database) });
+    const bystander = new pg.Client({ connectionString: urlForDatabase(adminUrl, `${names.prefix}pr_123`) });
+    victim.on("error", () => {});
+    bystander.on("error", () => {});
+    await victim.connect();
+    await bystander.connect();
+    try {
+      assert.deepEqual(await deleteBranch(ctx(), "pr-124"), { database, deleted: true });
+      assert.equal(await databaseExists(adminUrl, database), false);
+      await assert.rejects(victim.query("SELECT 1"));
+      assert.deepEqual((await bystander.query("SELECT 1 AS ok")).rows, [{ ok: 1 }]);
+    } finally {
+      await victim.end().catch(() => {});
+      await bystander.end().catch(() => {});
+    }
+    assert.equal(await databaseExists(adminUrl, names.source), true);
+    assert.equal(await databaseExists(adminUrl, names.template), true);
+  });
+
+  it("fails for a missing branch unless --if-exists is given", async () => {
+    await assert.rejects(deleteBranch(ctx(), "pr-124"), (err: Error) => {
+      assert.ok(err instanceof PgBranchError);
+      assert.equal(err.code, "PGBRANCH_NOT_FOUND");
+      return true;
+    });
+    assert.deepEqual(await deleteBranch(ctx(), "pr-124", { ifExists: true }), {
+      database: `${names.prefix}pr_124`,
+      deleted: false,
+    });
+  });
+
+  it("accepts the database name as printed by list", async () => {
+    const database = `${names.prefix}pr_200`;
+    assert.deepEqual(await deleteBranch(ctx(), database), { database, deleted: true });
+  });
+});
+
+describe("prune", () => {
+  // Branch ages are computed from the creation time stored in the marker.
+  const day = 86_400_000;
+  const at = (iso: string) => ({ now: () => new Date(iso) });
+
+  it("--dry-run reports what would go without dropping anything", async () => {
+    await createBranch(ctx(at("2026-01-01T00:00:00.000Z")), "old-1");
+    await createBranch(ctx(at("2026-01-02T00:00:00.000Z")), "old-2");
+    await createBranch(ctx(at("2026-01-09T00:00:00.000Z")), "recent");
+
+    const result = await pruneBranches(ctx(at("2026-01-10T00:00:00.000Z")), {
+      olderThanMs: 7 * day,
+      dryRun: true,
+    });
+    assert.equal(result.dryRun, true);
+    const pruned = result.pruned.map((b) => b.label);
+    assert.ok(pruned.includes("old-1") && pruned.includes("old-2"), pruned.join(","));
+    assert.ok(!pruned.includes("recent"));
+    assert.ok(result.kept.some((b) => b.label === "recent"));
+    for (const label of ["old_1", "old_2", "recent"]) {
+      assert.equal(await databaseExists(adminUrl, names.prefix + label), true, label);
+    }
+  });
+
+  it("drops only branches older than the cutoff", async () => {
+    // Everything else in this file was created "now" (2026-12 or later), or on
+    // 2026-03-01; from the point of view of 2026-01-10 only old-1/old-2 are old.
+    const result = await pruneBranches(ctx(at("2026-01-10T00:00:00.000Z")), { olderThanMs: 7 * day });
+    assert.deepEqual(result.pruned.map((b) => b.label).sort(), ["old-1", "old-2"]);
+    assert.deepEqual(result.failed, []);
+    assert.equal(await databaseExists(adminUrl, `${names.prefix}old_1`), false);
+    assert.equal(await databaseExists(adminUrl, `${names.prefix}old_2`), false);
+    assert.equal(await databaseExists(adminUrl, `${names.prefix}recent`), true);
+    assert.equal(await databaseExists(adminUrl, `${names.prefix}pr_123`), true);
+    assert.equal(await databaseExists(adminUrl, names.template), true);
+    assert.equal(await databaseExists(adminUrl, names.source), true);
+  });
+
+  it("a branch exactly at the cutoff is kept", async () => {
+    const result = await pruneBranches(ctx(at("2026-01-16T00:00:00.000Z")), { olderThanMs: 7 * day });
+    assert.ok(!result.pruned.some((b) => b.label === "recent"));
+    const later = await pruneBranches(ctx(at("2026-01-16T00:00:01.000Z")), { olderThanMs: 7 * day });
+    assert.deepEqual(later.pruned.map((b) => b.label), ["recent"]);
+  });
+
+  it("rejects a non-positive age", async () => {
+    await assert.rejects(pruneBranches(ctx(), { olderThanMs: 0 }), /positive age/);
   });
 });

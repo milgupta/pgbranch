@@ -3,7 +3,7 @@ import { type Client, type Context, pgErrorCode, urlForDatabase, withAdmin } fro
 import { PgBranchError } from "./errors.ts";
 import { checkOwnership, dropOwnedDatabase } from "./guard.ts";
 import { branchDatabaseName, MAX_IDENTIFIER_BYTES, quoteIdent } from "./identifiers.ts";
-import { type DatabaseInfo, getDatabase, setMarker } from "./metadata.ts";
+import { type DatabaseInfo, decodeMarker, getDatabase, setMarker } from "./metadata.ts";
 
 /** SQLSTATE duplicate_database. */
 const DUPLICATE_DATABASE = "42P04";
@@ -158,5 +158,140 @@ export async function getBranchUrl(ctx: Context, name: string): Promise<{ databa
     const info: DatabaseInfo | null = await getDatabase(admin, database);
     checkOwnership(ctx.config, database, info, "branch", "print the URL of");
     return { database, url: branchUrl(ctx, database) };
+  });
+}
+
+export interface BranchInfo {
+  database: string;
+  /** The name the branch was created with, e.g. `pr-123`. */
+  label: string;
+  createdAt: Date;
+  ageMs: number;
+  sizeBytes: number;
+  /** The template it was copied from. */
+  from: string;
+}
+
+export interface BranchList {
+  branches: BranchInfo[];
+  /**
+   * Databases whose name starts with the prefix but that pgbranch does not
+   * own. They are reported so nobody wonders why they are never pruned.
+   */
+  unmanaged: string[];
+}
+
+async function listWith(admin: Client, ctx: Context): Promise<BranchList> {
+  const { config } = ctx;
+  const now = ctx.now().getTime();
+  const list: BranchList = { branches: [], unmanaged: [] };
+  const res = await admin.query<{
+    datname: string;
+    datistemplate: boolean;
+    comment: string | null;
+    size: string | null;
+  }>(
+    `SELECT d.datname, d.datistemplate, shobj_description(d.oid, 'pg_database') AS comment,
+            pg_database_size(d.oid)::text AS size
+       FROM pg_database d
+      WHERE starts_with(d.datname, $1)
+      ORDER BY d.datname`,
+    [config.prefix],
+  );
+  for (const row of res.rows) {
+    const marker = decodeMarker(row.comment);
+    if (
+      marker === null ||
+      marker.kind !== "branch" ||
+      marker.prefix !== config.prefix ||
+      row.datistemplate ||
+      row.datname === config.source ||
+      row.datname === config.template
+    ) {
+      list.unmanaged.push(row.datname);
+      continue;
+    }
+    const createdAt = new Date(marker.createdAt);
+    list.branches.push({
+      database: row.datname,
+      label: marker.label ?? row.datname.slice(config.prefix.length),
+      createdAt,
+      ageMs: Math.max(0, now - createdAt.getTime()),
+      sizeBytes: Number(row.size ?? 0),
+      from: marker.from,
+    });
+  }
+  return list;
+}
+
+/** All branch databases pgbranch owns under the configured prefix. */
+export async function listBranches(ctx: Context): Promise<BranchList> {
+  return withAdmin(ctx, (admin) => listWith(admin, ctx));
+}
+
+export interface DeleteResult {
+  database: string;
+  /** False if it did not exist and --if-exists was given. */
+  deleted: boolean;
+}
+
+/** Drop a branch database. Sessions connected to that branch are terminated. */
+export async function deleteBranch(
+  ctx: Context,
+  name: string,
+  options: { ifExists?: boolean } = {},
+): Promise<DeleteResult> {
+  const database = resolveBranchDatabase(ctx.config, name);
+  return withAdmin(ctx, async (admin) => {
+    if (options.ifExists && (await getDatabase(admin, database)) === null) {
+      ctx.log(`Branch database "${database}" does not exist; nothing to delete`);
+      return { database, deleted: false };
+    }
+    await dropOwnedDatabase(admin, ctx.config, database, "branch");
+    ctx.log(`Dropped "${database}"`);
+    return { database, deleted: true };
+  });
+}
+
+export interface PruneResult {
+  /** Branches older than the cutoff (dropped, unless dryRun). */
+  pruned: BranchInfo[];
+  /** Branches that should have been dropped but could not be. */
+  failed: { branch: BranchInfo; error: string }[];
+  kept: BranchInfo[];
+  dryRun: boolean;
+}
+
+/** Drop every owned branch whose age exceeds `olderThanMs`. */
+export async function pruneBranches(
+  ctx: Context,
+  options: { olderThanMs: number; dryRun?: boolean },
+): Promise<PruneResult> {
+  if (!(options.olderThanMs > 0)) {
+    throw new PgBranchError("prune needs a positive age (for example --older-than 7d)");
+  }
+  const dryRun = options.dryRun === true;
+  return withAdmin(ctx, async (admin) => {
+    const { branches } = await listWith(admin, ctx);
+    const result: PruneResult = { pruned: [], failed: [], kept: [], dryRun };
+    for (const branch of branches) {
+      if (branch.ageMs <= options.olderThanMs) {
+        result.kept.push(branch);
+        continue;
+      }
+      if (dryRun) {
+        result.pruned.push(branch);
+        continue;
+      }
+      try {
+        // Re-verified per database by the guard, immediately before the drop.
+        await dropOwnedDatabase(admin, ctx.config, branch.database, "branch");
+        ctx.log(`Dropped "${branch.database}"`);
+        result.pruned.push(branch);
+      } catch (err) {
+        result.failed.push({ branch, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return result;
   });
 }

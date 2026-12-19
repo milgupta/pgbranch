@@ -61,7 +61,6 @@ export interface DatabaseInfo {
   allowConnections: boolean;
   /** Decoded pgbranch marker, or null if the database is not pgbranch's. */
   marker: Marker | null;
-  sizeBytes?: number;
 }
 
 interface DatabaseRow {
@@ -70,7 +69,6 @@ interface DatabaseRow {
   datistemplate: boolean;
   datallowconn: boolean;
   comment: string | null;
-  size?: string | null;
 }
 
 function toInfo(row: DatabaseRow): DatabaseInfo {
@@ -80,7 +78,6 @@ function toInfo(row: DatabaseRow): DatabaseInfo {
     isTemplate: row.datistemplate,
     allowConnections: row.datallowconn,
     marker: decodeMarker(row.comment),
-    ...(row.size != null ? { sizeBytes: Number(row.size) } : {}),
   };
 }
 
@@ -96,18 +93,6 @@ export async function getDatabase(client: Client, name: string): Promise<Databas
   );
   const row = res.rows[0];
   return row ? toInfo(row) : null;
-}
-
-/** All databases whose name starts with `prefix`, with sizes. */
-export async function listDatabasesWithPrefix(client: Client, prefix: string): Promise<DatabaseInfo[]> {
-  const res = await client.query<DatabaseRow>(
-    `${SELECT_DATABASE}, pg_database_size(d.oid)::text AS size
-       FROM pg_database d
-      WHERE starts_with(d.datname, $1)
-      ORDER BY d.datname`,
-    [prefix],
-  );
-  return res.rows.map(toInfo);
 }
 
 /** Tag a database as pgbranch's. COMMENT cannot take bind parameters, hence the literal. */
