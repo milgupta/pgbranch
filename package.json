@@ -24,7 +24,7 @@
     "test": "node test/run.ts",
     "test:unit": "node test/run.ts \"test/unit/**/*.test.ts\"",
     "test:integration": "node test/run.ts \"test/integration/**/*.test.ts\"",
-    "dev": "node src/cli.ts",
+    "dev": "node src/main.ts",
     "prepack": "npm run build"
   },
   "keywords": [

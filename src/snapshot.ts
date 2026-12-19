@@ -2,9 +2,8 @@ import { type Statement, compileRules, statementValues } from "./anonymise.ts";
 import {
   type AuditReport,
   auditBlocksSnapshot,
-  auditColumns,
   describeBlockers,
-  listColumns,
+  runAudit,
 } from "./audit.ts";
 import { needsSalt, requireSalt } from "./config.ts";
 import {
@@ -193,8 +192,7 @@ export async function snapshot(ctx: Context, options: SnapshotOptions = {}): Pro
     }
 
     ctx.log(`Checking the columns of "${config.source}" against the rules`);
-    const columns = await withClient(urlForDatabase(ctx.secrets.adminUrl, config.source), listColumns);
-    const audit = auditColumns(columns, config);
+    const audit = await runAudit(ctx);
     if (auditBlocksSnapshot(audit)) {
       throw new PgBranchError(
         `Snapshot refused; nothing was changed.\n\n${describeBlockers(audit)}`,

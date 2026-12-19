@@ -1,5 +1,5 @@
 import type { Config } from "./config.ts";
-import type { Client } from "./db.ts";
+import { type Client, type Context, urlForDatabase, withClient } from "./db.ts";
 import {
   type ColumnRef,
   columnKey,
@@ -56,6 +56,15 @@ export async function listColumns(client: Client): Promise<ColumnInfo[]> {
       ORDER BY n.nspname, c.relname, a.attnum`,
   );
   return res.rows;
+}
+
+/** Read the source database's columns (read-only) and classify them. */
+export async function runAudit(ctx: Context): Promise<AuditReport> {
+  const columns = await withClient(
+    urlForDatabase(ctx.secrets.adminUrl, ctx.config.source),
+    listColumns,
+  );
+  return auditColumns(columns, ctx.config);
 }
 
 /** Compile a `*` glob into an anchored, case-insensitive regular expression. */
@@ -187,8 +196,11 @@ export function formatAuditReport(report: AuditReport): string {
     lines.push(`${title} (${entries.length})`);
     if (entries.length === 0) lines.push(`  ${empty}`);
     const width = Math.max(0, ...entries.map((e) => formatColumnRef(e.column).length));
+    const typeWidth = Math.max(0, ...entries.map((e) => e.column.type.length));
     for (const e of entries) {
-      lines.push(`  ${formatColumnRef(e.column).padEnd(width)}  ${e.column.type}  [${e.reason}]`);
+      lines.push(
+        `  ${formatColumnRef(e.column).padEnd(width)}  ${e.column.type.padEnd(typeWidth)}  [${e.reason}]`,
+      );
     }
     lines.push("");
   };
