@@ -48,7 +48,7 @@ source database ──snapshot──▶ anonymised template ──create──�
 ```sh
 git clone https://github.com/milgupta/pgbranch.git
 cd pgbranch
-npm ci --omit=dev        # installs pg, nothing else
+npm ci --omit=dev        # installs pg and its own dependencies, nothing else
 node bin/pgbranch.js --help
 ```
 
@@ -318,7 +318,7 @@ npm run test:unit        # no database needed
 
 The integration tests cover, against a real server: that the source is unchanged after a snapshot; that the template is anonymised, deterministic for a given salt and unique-preserving; create, `--if-not-exists`, `--reset`, list, delete and prune; refusal to touch foreign databases, the source, the template and system databases; the uncovered-sensitive-column failure; a failing rule leaving the previous template intact; and injection attempts through hostile identifiers.
 
-So far the suite has only been run on macOS (arm64) against PostgreSQL 18. The CI workflow is set up to run it against the `postgres:13`, `postgres:16` and `postgres:18` images on Linux, but at the time of writing that workflow has never run, so support for versions before 18 is by design rather than by test.
+The suite has been run on macOS (arm64) against PostgreSQL 18.7, 17.5, 16.16 and 14.25, using `embedded-postgres` builds of those versions, and passed on each. It has **not** been run against PostgreSQL 13, the oldest version pgbranch claims to support, and not on Linux. The CI workflow is set up to run it against the `postgres:13`, `postgres:14`, `postgres:16` and `postgres:18` images, but at the time of writing that workflow has never run.
 
 Source layout:
 
