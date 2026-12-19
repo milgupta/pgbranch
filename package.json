@@ -21,9 +21,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"test/**/*.test.ts\"",
-    "test:unit": "node --test \"test/unit/**/*.test.ts\"",
-    "test:integration": "node --test \"test/integration/**/*.test.ts\"",
+    "test": "node test/run.ts",
+    "test:unit": "node test/run.ts \"test/unit/**/*.test.ts\"",
+    "test:integration": "node test/run.ts \"test/integration/**/*.test.ts\"",
     "dev": "node src/cli.ts",
     "prepack": "npm run build"
   },
