@@ -27,6 +27,17 @@ export interface Statement {
   table: TableRef;
 }
 
+/**
+ * SQL expression for the lower-case hex digest of salt || value. The salt is
+ * always bind parameter $1.
+ */
+function digestHex(col: string, algorithm: "sha256" | "md5" = "sha256"): string {
+  const input = `$1::text || ${col}::text`;
+  return algorithm === "md5"
+    ? `md5(${input})`
+    : `encode(sha256(convert_to(${input}, 'UTF8')), 'hex')`;
+}
+
 /** Compile one anonymisation rule into a single SQL statement. */
 export function compileRule(rule: Rule): Statement {
   if (rule.strategy === "truncate") {
@@ -73,6 +84,38 @@ export function compileRule(rule: Rule): Statement {
       let sql = `UPDATE ${table} SET ${col} = (\n${rule.expression}\n)`;
       if (rule.where !== undefined) sql += ` WHERE (\n${rule.where}\n)`;
       return { ...base, sql, params: [], usesSalt: false };
+    }
+    case "hash": {
+      const hex = digestHex(col, rule.algorithm);
+      const value = rule.length === undefined ? hex : `left(${hex}, ${Math.trunc(rule.length)})`;
+      return {
+        ...base,
+        sql: `UPDATE ${table} SET ${col} = ${value} WHERE ${col} IS NOT NULL`,
+        params: [],
+        usesSalt: true,
+      };
+    }
+    case "email":
+      // 16 hex digits = 64 bits of the digest: distinct inputs stay distinct
+      // for any realistic table, so UNIQUE constraints keep holding.
+      return {
+        ...base,
+        sql:
+          `UPDATE ${table} SET ${col} = 'user_' || left(${digestHex(col)}, 16) || '@' || $2::text ` +
+          `WHERE ${col} IS NOT NULL`,
+        params: [rule.domain],
+        usesSalt: true,
+      };
+    case "mask": {
+      const keep = Math.trunc(rule.keepLast);
+      return {
+        ...base,
+        sql:
+          `UPDATE ${table} SET ${col} = repeat($1::text, greatest(char_length(${col}::text) - ${keep}, 0)) ` +
+          `|| right(${col}::text, ${keep}) WHERE ${col} IS NOT NULL`,
+        params: [rule.char],
+        usesSalt: false,
+      };
     }
     default:
       throw new PgBranchError(`strategy "${rule.strategy}" is not implemented`);

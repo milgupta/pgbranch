@@ -94,3 +94,56 @@ describe("compileRule: null, constant, truncate, sql", () => {
     assert.deepEqual(statementValues(st, "ignored-salt-value"), ["v"]);
   });
 });
+
+describe("compileRule: hash, email, mask", () => {
+  const SHA = `encode(sha256(convert_to($1::text || "email"::text, 'UTF8')), 'hex')`;
+
+  it("hash uses salted SHA-256 by default, with the salt as $1", () => {
+    const st = compile({ column: "public.users.email", strategy: "hash" });
+    assert.equal(st.sql, `UPDATE "public"."users" SET "email" = ${SHA} WHERE "email" IS NOT NULL`);
+    assert.equal(st.usesSalt, true);
+    assert.deepEqual(st.params, [], "the salt must not be stored in the compiled statement");
+  });
+
+  it("hash supports md5 and truncation", () => {
+    assert.equal(
+      compile({ column: "public.users.email", strategy: "hash", algorithm: "md5" }).sql,
+      `UPDATE "public"."users" SET "email" = md5($1::text || "email"::text) WHERE "email" IS NOT NULL`,
+    );
+    assert.equal(
+      compile({ column: "public.users.email", strategy: "hash", length: 12 }).sql,
+      `UPDATE "public"."users" SET "email" = left(${SHA}, 12) WHERE "email" IS NOT NULL`,
+    );
+  });
+
+  it("email builds a deterministic address at the configured domain", () => {
+    const st = compile({ column: "public.users.email", strategy: "email" });
+    assert.equal(
+      st.sql,
+      `UPDATE "public"."users" SET "email" = 'user_' || left(${SHA}, 16) || '@' || $2::text WHERE "email" IS NOT NULL`,
+    );
+    assert.deepEqual(st.params, ["example.com"]);
+    assert.equal(st.usesSalt, true);
+    assert.deepEqual(
+      compile({ column: "public.users.email", strategy: "email", domain: "test.invalid" }).params,
+      ["test.invalid"],
+    );
+  });
+
+  it("mask keeps the last N characters and takes the mask character as a parameter", () => {
+    const st = compile({ column: "public.cards.number", strategy: "mask", keepLast: 4, char: "'" });
+    assert.equal(
+      st.sql,
+      'UPDATE "public"."cards" SET "number" = repeat($1::text, greatest(char_length("number"::text) - 4, 0)) ' +
+        '|| right("number"::text, 4) WHERE "number" IS NOT NULL',
+    );
+    assert.deepEqual(st.params, ["'"]);
+    assert.equal(st.usesSalt, false);
+  });
+
+  it("statementValues puts the salt first and refuses to run salted statements without one", () => {
+    const st = compile({ column: "public.users.email", strategy: "email" });
+    assert.deepEqual(statementValues(st, "s3cret-salt-value!"), ["s3cret-salt-value!", "example.com"]);
+    assert.throws(() => statementValues(st, undefined), /needs a salt/);
+  });
+});
