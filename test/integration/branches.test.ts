@@ -198,6 +198,16 @@ describe("create", () => {
     assert.equal(again.database, result.database);
   });
 
+  it("stores a hostile label verbatim in the marker without it acting as SQL", async () => {
+    const label = "it's\\x'; DROP DATABASE postgres; --";
+    const result = await createBranch(ctx(), label);
+    assert.equal(result.database, `${names.prefix}it_s_x_drop_database_postgres`);
+    assert.equal(decodeMarker(await databaseComment(adminUrl, result.database))?.label, label);
+    assert.equal(await databaseExists(adminUrl, "postgres"), true);
+    await deleteBranch(ctx(), label);
+    assert.equal(await databaseExists(adminUrl, result.database), false);
+  });
+
   it("truncates over-long names to 63 bytes with a hash suffix", async () => {
     const long = "dependabot/npm_and_yarn/" + "very-long-package-name-".repeat(5);
     const result = await createBranch(ctx(), long);

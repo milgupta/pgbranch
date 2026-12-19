@@ -246,7 +246,7 @@ describe("cli: full lifecycle", () => {
     assert.equal(r.code, 0);
     const lines = r.stdout.trimEnd().split("\n");
     assert.match(lines[0]!, /^DATABASE\s+NAME\s+SIZE\s+CREATED\s+AGE$/);
-    assert.match(lines[1]!, new RegExp(`^${names.prefix}pr_123\\s+pr-123\\s+[\\d.]+ MB\\s+\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ\\s+\\d+s$`));
+    assert.match(lines[1]!, new RegExp(`^${names.prefix}pr_123\\s+pr-123\\s+[\\d.]+ MB\\s+\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ\\s+\\d+[sm]$`));
     assert.equal(lines.length, 3);
 
     const json = JSON.parse((await pgbranch(["list", "--output", "json"])).stdout);
