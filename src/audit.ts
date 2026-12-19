@@ -1,4 +1,5 @@
 import type { Config } from "./config.ts";
+import type { Client } from "./db.ts";
 import {
   type ColumnRef,
   columnKey,
@@ -30,6 +31,31 @@ export interface AuditReport {
   /** Number of remaining columns: no rule, nothing suspicious. */
   otherCount: number;
   totalColumns: number;
+}
+
+/**
+ * Every updatable column of every ordinary or partitioned table outside the
+ * system schemas. Partitions are left out (rules on the parent reach them),
+ * as are generated columns (they are recomputed from the columns they use).
+ */
+export async function listColumns(client: Client): Promise<ColumnInfo[]> {
+  const res = await client.query<{ schema: string; table: string; column: string; type: string }>(
+    `SELECT n.nspname AS schema, c.relname AS "table", a.attname AS "column",
+            format_type(a.atttypid, a.atttypmod) AS type
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind IN ('r', 'p')
+        AND NOT c.relispartition
+        AND a.attnum > 0
+        AND NOT a.attisdropped
+        AND a.attgenerated = ''
+        AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        AND n.nspname NOT LIKE 'pg\\_toast%'
+        AND n.nspname NOT LIKE 'pg\\_temp%'
+      ORDER BY n.nspname, c.relname, a.attnum`,
+  );
+  return res.rows;
 }
 
 /** Compile a `*` glob into an anchored, case-insensitive regular expression. */

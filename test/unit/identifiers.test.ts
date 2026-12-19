@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   branchDatabaseName,
+  derivedDatabaseName,
   formatColumnRef,
   parseColumnRef,
   parseTableRef,
@@ -154,5 +155,26 @@ describe("branchDatabaseName", () => {
   it("is deterministic", () => {
     const long = "feature/" + "x".repeat(80);
     assert.equal(branchDatabaseName("pgb_", long), branchDatabaseName("pgb_", long));
+  });
+});
+
+describe("derivedDatabaseName", () => {
+  it("appends the suffix when there is room", () => {
+    assert.equal(derivedDatabaseName("app_tpl", "_pgbranch_new"), "app_tpl_pgbranch_new");
+  });
+
+  it("stays within 63 bytes and distinct per base when the base is long", () => {
+    const a = derivedDatabaseName("a".repeat(62) + "1", "_pgbranch_new");
+    const b = derivedDatabaseName("a".repeat(62) + "2", "_pgbranch_new");
+    assert.equal(Buffer.byteLength(a), 63);
+    assert.match(a, /^a+_[0-9a-f]{8}_pgbranch_new$/);
+    assert.notEqual(a, b);
+  });
+
+  it("never splits a multi-byte character", () => {
+    const name = derivedDatabaseName("é".repeat(31), "_pgbranch_old");
+    assert.ok(Buffer.byteLength(name) <= 63);
+    assert.equal(Buffer.from(name, "utf8").toString("utf8"), name);
+    assert.ok(!name.includes("\uFFFD"));
   });
 });

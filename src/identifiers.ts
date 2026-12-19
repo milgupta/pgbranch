@@ -208,3 +208,19 @@ export function branchDatabaseName(prefix: string, name: string): string {
   const head = full.slice(0, MAX_IDENTIFIER_BYTES - hash.length - 1).replace(/_+$/, "");
   return `${head}_${hash}`;
 }
+
+/**
+ * `base + suffix`, kept within 63 bytes. Used for the temporary databases
+ * that exist while a template is being rebuilt. If the base has to be cut, a
+ * hash of the full base keeps the result unique to it.
+ */
+export function derivedDatabaseName(base: string, suffix: string): string {
+  const full = base + suffix;
+  if (Buffer.byteLength(full, "utf8") <= MAX_IDENTIFIER_BYTES) return full;
+  const tail = `_${createHash("sha256").update(base).digest("hex").slice(0, 8)}${suffix}`;
+  let head = base;
+  while (Buffer.byteLength(head, "utf8") + Buffer.byteLength(tail, "utf8") > MAX_IDENTIFIER_BYTES) {
+    head = [...head].slice(0, -1).join("");
+  }
+  return head + tail;
+}
