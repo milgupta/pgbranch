@@ -1,0 +1,156 @@
+# A database per pull request with pgbranch.
+#
+# Copy this file to .github/workflows/pgbranch.yml in the repository whose pull
+# requests should get databases, commit a pgbranch.config.json next to it, and
+# add two repository secrets:
+#
+#   PGBRANCH_ADMIN_URL  admin connection string, pointing at a maintenance
+#                       database (usually "postgres") on the server that holds
+#                       the template, e.g. postgres://admin:...@db.example.net:5432/postgres
+#   PGBRANCH_SALT       only needed by the job that runs "pgbranch snapshot"
+#
+# The runner must be able to reach the database server. For a server on a
+# private network, use a self-hosted runner or a tunnel.
+#
+# What this workflow does NOT do: it never prints the connection string. The
+# create step hands it to later steps as a masked step output, and nothing is
+# posted to the pull request. Keep it that way: do not `echo` the URL, do not
+# put it in a comment, and do not pass it between jobs as a job output (GitHub
+# drops masked job outputs anyway).
+
+name: pgbranch
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  schedule:
+    - cron: "17 3 * * *" # nightly prune
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time per pull request, so a "closed" delete cannot race a
+# "synchronize" reset. Do not cancel in-progress runs: an interrupted
+# CREATE DATABASE is harmless, but let deletes finish.
+concurrency:
+  group: pgbranch-${{ github.event.pull_request.number || github.event_name }}
+  cancel-in-progress: false
+
+env:
+  # Where to get pgbranch from, and which version. Pin a tag or a commit SHA.
+  PGBRANCH_REPOSITORY: milgupta/pgbranch
+  PGBRANCH_REF: v0.1.0
+
+jobs:
+  database:
+    name: Create or reset the PR database
+    # Secrets are not available to pull requests from forks, so skip those.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the project
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install pgbranch
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PGBRANCH_REPOSITORY }}
+          ref: ${{ env.PGBRANCH_REF }}
+          path: .pgbranch
+      - run: npm ci --omit=dev
+        working-directory: .pgbranch
+
+      # --reset gives every push a fresh copy of the template. Use
+      # --if-not-exists instead to keep the data between pushes.
+      # --output github writes the URL to $GITHUB_OUTPUT and registers it (and
+      # the password) as masked values; it prints nothing else.
+      - name: Create the branch database
+        id: db
+        env:
+          PGBRANCH_ADMIN_URL: ${{ secrets.PGBRANCH_ADMIN_URL }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .pgbranch/bin/pgbranch.js create "pr-$PR_NUMBER" --reset --output github
+
+      - name: Note the database name in the job summary
+        env:
+          DATABASE_NAME: ${{ steps.db.outputs.database }}
+        run: echo "Database for this pull request: \`$DATABASE_NAME\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # Use the database. Replace these with your own migrate / test / deploy
+      # steps; DATABASE_URL is masked in the logs.
+      - name: Run migrations and tests against the branch database
+        env:
+          DATABASE_URL: ${{ steps.db.outputs.url }}
+        run: |
+          echo "Replace this step with your migration and test commands."
+          # npm ci
+          # npm run migrate
+          # npm test
+
+  cleanup:
+    name: Delete the PR database
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PGBRANCH_REPOSITORY }}
+          ref: ${{ env.PGBRANCH_REF }}
+          path: .pgbranch
+      - run: npm ci --omit=dev
+        working-directory: .pgbranch
+      - name: Delete the branch database
+        env:
+          PGBRANCH_ADMIN_URL: ${{ secrets.PGBRANCH_ADMIN_URL }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .pgbranch/bin/pgbranch.js delete "pr-$PR_NUMBER" --if-exists
+
+  prune:
+    name: Prune old branch databases
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PGBRANCH_REPOSITORY }}
+          ref: ${{ env.PGBRANCH_REF }}
+          path: .pgbranch
+      - run: npm ci --omit=dev
+        working-directory: .pgbranch
+
+      # Catches databases whose pull request closed while the workflow was
+      # disabled or failing. Uses "ttl" from pgbranch.config.json unless
+      # --older-than is given.
+      - name: Prune
+        env:
+          PGBRANCH_ADMIN_URL: ${{ secrets.PGBRANCH_ADMIN_URL }}
+        run: node .pgbranch/bin/pgbranch.js prune --older-than 7d
+
+      # Optional: refresh the anonymised template on the same schedule.
+      # The source must have no other connections while it is copied; see the
+      # README section "How copying works" before enabling this.
+      # - name: Refresh the template
+      #   env:
+      #     PGBRANCH_ADMIN_URL: ${{ secrets.PGBRANCH_ADMIN_URL }}
+      #     PGBRANCH_SALT: ${{ secrets.PGBRANCH_SALT }}
+      #   run: node .pgbranch/bin/pgbranch.js snapshot
