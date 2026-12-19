@@ -260,6 +260,17 @@ describe("validateConfig", () => {
 });
 
 describe("loadConfig", () => {
+  it("accepts the example config shipped in the repository", () => {
+    const config = loadConfig(join(import.meta.dirname, "../../pgbranch.config.example.json"));
+    assert.equal(config.source, "app_production");
+    assert.equal(config.rules.length, 12);
+    assert.deepEqual(
+      [...new Set(config.rules.map((r) => r.strategy))].sort(),
+      ["constant", "email", "hash", "mask", "name", "null", "phone", "shuffle", "sql", "truncate"],
+      "the example shows every strategy",
+    );
+  });
+
   it("reads a file, and explains missing files and bad JSON", () => {
     const dir = mkdtempSync(join(tmpdir(), "pgbranch-config-"));
     try {

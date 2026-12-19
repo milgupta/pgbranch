@@ -1,0 +1,26 @@
+{
+  "adminUrlEnv": "PGBRANCH_ADMIN_URL",
+  "saltEnv": "PGBRANCH_SALT",
+  "source": "app_production",
+  "template": "app_pgbranch_template",
+  "prefix": "pgb_",
+  "ttl": "7d",
+  "rules": [
+    { "column": "public.users.email", "strategy": "email" },
+    { "column": "public.users.full_name", "strategy": "name" },
+    { "column": "public.users.phone", "strategy": "phone" },
+    { "column": "public.users.password_hash", "strategy": "constant", "value": "not-a-real-hash" },
+    { "column": "public.users.date_of_birth", "strategy": "sql", "expression": "date_trunc('year', date_of_birth)::date" },
+    { "column": "public.users.bio", "strategy": "null" },
+    { "column": "public.users.city", "strategy": "shuffle" },
+    { "column": "public.orders.customer_email", "strategy": "email" },
+    { "column": "public.payment_methods.card_number", "strategy": "mask", "keepLast": 4 },
+    { "column": "public.api_keys.key_token", "strategy": "hash" },
+    { "table": "public.sessions", "strategy": "truncate" },
+    { "table": "public.password_reset_tokens", "strategy": "truncate", "cascade": true }
+  ],
+  "safety": {
+    "mustAnonymise": ["public.users.date_of_birth", "public.users.full_name"],
+    "allow": ["public.users.email_verified", "public.users.token_version"]
+  }
+}
