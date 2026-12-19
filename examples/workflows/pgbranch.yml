@@ -83,7 +83,8 @@ jobs:
       - name: Note the database name in the job summary
         env:
           DATABASE_NAME: ${{ steps.db.outputs.database }}
-        run: echo "Database for this pull request: \`$DATABASE_NAME\`" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "Database for this pull request: \`$DATABASE_NAME\`" >> "$GITHUB_STEP_SUMMARY"
 
       # Use the database. Replace these with your own migrate / test / deploy
       # steps; DATABASE_URL is masked in the logs.
