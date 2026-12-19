@@ -27,7 +27,7 @@ jobs:
         image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_PASSWORD: ci-throwaway-pw
         ports:
           - 5432:5432
         options: >-
@@ -39,7 +39,7 @@ jobs:
     env:
       # The integration tests use this server instead of starting an embedded
       # one. It is a throwaway service container.
-      PGBRANCH_TEST_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+      PGBRANCH_TEST_ADMIN_URL: postgres://postgres:ci-throwaway-pw@localhost:5432/postgres
 
     steps:
       - uses: actions/checkout@v4
