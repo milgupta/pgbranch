@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+npm-debug.log*
+.DS_Store
+coverage/
+# local config with real database names; commit pgbranch.config.example.json instead
+/pgbranch.config.json

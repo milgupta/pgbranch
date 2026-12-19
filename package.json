@@ -1,0 +1,48 @@
+{
+  "name": "pgbranch",
+  "version": "0.1.0",
+  "description": "A Postgres database per pull request, copied from an anonymised snapshot and cleaned up when the PR closes.",
+  "license": "MIT",
+  "author": "Milan Gupta",
+  "type": "module",
+  "bin": {
+    "pgbranch": "bin/pgbranch.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "test:unit": "node --test \"test/unit/**/*.test.ts\"",
+    "test:integration": "node --test \"test/integration/**/*.test.ts\"",
+    "dev": "node src/cli.ts",
+    "prepack": "npm run build"
+  },
+  "keywords": [
+    "postgres",
+    "postgresql",
+    "pull-request",
+    "preview-environments",
+    "anonymization",
+    "github-actions",
+    "cli"
+  ],
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "embedded-postgres": "^18.7.0-beta.19",
+    "typescript": "^7.1.2"
+  }
+}
