@@ -18,6 +18,7 @@ import { PgBranchError } from "./errors.ts";
 import { checkOwnership, dropOwnedDatabase } from "./guard.ts";
 import { derivedDatabaseName, qualifiedTable, quoteIdent, tableKey } from "./identifiers.ts";
 import { type Marker, getDatabase, setMarker } from "./metadata.ts";
+import { applyDatabaseSettings, readDatabaseSettings, selectSettings } from "./settings.ts";
 
 export interface SnapshotOptions {
   /** Terminate other sessions on the source database before copying it. */
@@ -226,6 +227,21 @@ export async function snapshot(ctx: Context, options: SnapshotOptions = {}): Pro
       );
     }
 
+    const settings = selectSettings(await readDatabaseSettings(admin, config.source), config.copySettings);
+    if (settings.missing.length > 0) {
+      throw new PgBranchError(
+        `Snapshot refused; nothing was changed.\n\ncopySettings lists settings that "${config.source}" does not have: ` +
+          `${settings.missing.join(", ")}. Only settings stored with ALTER DATABASE ... SET can be copied.`,
+        "PGBRANCH_SETTING",
+      );
+    }
+    if (settings.skipped.length > 0) {
+      ctx.log(
+        `Note: "${config.source}" has database-level settings that branches will not have: ${settings.skipped.join(", ")}. ` +
+          `List the ones your application needs in "copySettings".`,
+      );
+    }
+
     // --- Build under a temporary name. ---
     ctx.log(`Copying "${config.source}" to "${build}"`);
     await copySource(admin, ctx, build, options.forceDisconnect === true);
@@ -248,6 +264,7 @@ export async function snapshot(ctx: Context, options: SnapshotOptions = {}): Pro
     try {
       ctx.log(`Anonymising "${build}" (${statements.length} rule(s))`);
       await anonymise(ctx, build, statements, salt, options.vacuum !== false);
+      await applyDatabaseSettings(admin, build, settings.selected);
 
       // --- Swap: one transaction, so there is never a moment without a
       // complete template, and never a half-anonymised one under the real name.

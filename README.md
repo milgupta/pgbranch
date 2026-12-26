@@ -142,6 +142,7 @@ The password is replaced by `****` in `text`, `json` and `env` unless you pass `
 | `branchUrlEnv` | no | | Name of an environment variable with a base URL to use when *printing* branch URLs (different user, password, host, port or query string). Without it, printed URLs use the admin credentials. |
 | `ttl` | no | | Default age for `pgbranch prune`, e.g. `"7d"`. Units: `s`, `m`, `h`, `d`, `w`. |
 | `disableTriggers` | no | `false` | Run the rules with `session_replication_role = replica`: user triggers do not fire and foreign keys are not checked. Needed to hash both sides of a foreign key. Requires superuser. |
+| `copySettings` | no | `[]` | Names of database-level settings (`ALTER DATABASE ... SET`) to copy from the source to every branch, e.g. `["search_path", "timezone"]`. See [below](#database-level-settings). |
 | `rules` | no | `[]` | Anonymisation rules, applied in order. See below. |
 | `safety.mustAnonymise` | no | `[]` | Columns (`schema.table.column`) that must have a rule, whatever they are called. |
 | `safety.patterns` | no | `*email*`, `*password*`, `*passwd*`, `*ssn*`, `*token*`, `*secret*` | Name patterns that mark a column as suspicious. Setting this replaces the defaults. |
@@ -150,6 +151,21 @@ The password is replaced by `****` in `text`, `json` and `env` unless you pass `
 **Column and table references** are written `schema.table.column` and `schema.table`; the schema may be left out and defaults to `public`. Names are taken exactly as written, with no case folding (unlike SQL, `Users` means `"Users"`). A name containing a dot or a double quote is written in double quotes, with `""` for a quote: `public."odd.table"."say ""hi"""`.
 
 Database names containing `?` or `#` are not supported, because they cannot be written in a connection URL that the `pg` driver will read back correctly.
+
+### Database-level settings
+
+`CREATE DATABASE ... TEMPLATE` does not copy what was set with `ALTER DATABASE ... SET`. If the source relies on that, for example for its `search_path`, queries that work there can fail or behave differently in a branch. List such settings in `copySettings`:
+
+```json
+{ "copySettings": ["search_path", "timezone", "app.default_tenant"] }
+```
+
+`pgbranch snapshot` stores them on the template, and `pgbranch create` puts them on each branch. Run `snapshot` again after changing the list or the source's settings.
+
+- `snapshot` names the settings it finds on the source and does not copy. It never prints their values.
+- They are opt-in because custom settings sometimes hold secrets, such as a signing key. A copied value is readable by anyone who can connect to the branch.
+- A listed setting that the source does not have is an error, and so is one that the admin role may not set (for example `log_statement`, unless it is a superuser or was granted it).
+- Settings for one role in one database (`ALTER ROLE ... IN DATABASE ... SET`) are not copied.
 
 ## Anonymisation strategies
 
@@ -233,7 +249,7 @@ If anything fails before step 4 commits, the half-built copy is dropped and the 
 - **The template is closed to connections.** That is deliberate (it keeps `create` from failing because someone is connected), but it means you inspect the anonymised data by creating a branch, not by connecting to the template.
 - **Creating a branch while the template is being swapped can fail** with a "template is in use" error. Retry.
 - **Snapshot time** is the copy, plus rewriting every table that has a rule, plus `VACUUM FULL` of those tables.
-- **Not everything is copied.** `CREATE DATABASE` copies the contents of the database: schemas, tables, data, extensions, and privileges on objects inside it. It does not copy database-level settings (`ALTER DATABASE ... SET ...`) or database-level grants (`GRANT CONNECT ON DATABASE ...`). A new database has Postgres's defaults, under which any role that can log in to the server can connect to it. Roles are shared by the whole server, so object ownership and grants inside a branch refer to the same roles as in the source.
+- **Not everything is copied.** `CREATE DATABASE` copies the contents of the database: schemas, tables, data, extensions, and privileges on objects inside it. Database-level settings (`ALTER DATABASE ... SET ...`) are copied only if you list them in [`copySettings`](#database-level-settings). It does not copy database-level grants (`GRANT CONNECT ON DATABASE ...`). A new database has Postgres's defaults, under which any role that can log in to the server can connect to it. Roles are shared by the whole server, so object ownership and grants inside a branch refer to the same roles as in the source.
 - **Branch ages** come from the creation time that `pgbranch create` recorded, using the clock of the machine that ran it.
 - **Only one snapshot at a time per template.** A second `pgbranch snapshot` for the same template fails immediately while the first is running (advisory lock in the admin connection's database).
 
@@ -331,6 +347,7 @@ Source layout:
 | `src/metadata.ts`, `src/guard.ts` | The ownership marker and the rule for what may be dropped |
 | `src/snapshot.ts` | Building and swapping the template |
 | `src/branches.ts` | create, url, list, delete, prune |
+| `src/settings.ts` | Copying database-level settings |
 | `src/output.ts`, `src/cli.ts` | Output formats and the command line |
 
 ## License

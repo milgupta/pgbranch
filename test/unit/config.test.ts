@@ -160,6 +160,17 @@ describe("validateConfig", () => {
     assert.equal(validateConfig({ source: "app", prefix: "pr_" }).prefix, "pr_");
   });
 
+  it("validates copySettings", () => {
+    assert.deepEqual(validateConfig({ source: "app" }).copySettings, []);
+    const ok = ["search_path", "TimeZone", "app.tenant_id"];
+    assert.deepEqual(validateConfig({ source: "app", copySettings: ok }).copySettings, ok);
+    assertProblem({ source: "app", copySettings: "search_path" }, /^copySettings: expected an array/);
+    for (const bad of ["", "a b", 'x"; DROP DATABASE y', "a.", 1, "x".repeat(64)]) {
+      assertProblem({ source: "app", copySettings: [bad] }, /^copySettings\[0\]: expected a setting name/);
+    }
+    assertProblem({ source: "app", copySettings: ["ROLE"] }, /^copySettings\[0\]: "ROLE" cannot be copied/);
+  });
+
   it("validates ttl and disableTriggers", () => {
     assertProblem({ source: "app", disableTriggers: "yes" }, /^disableTriggers: expected true or false/);
     assert.equal(validateConfig({ source: "app", disableTriggers: true }).disableTriggers, true);

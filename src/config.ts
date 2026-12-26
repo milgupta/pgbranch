@@ -85,6 +85,8 @@ export interface Config {
    * skips user triggers and foreign-key checks (needs a superuser).
    */
   disableTriggers: boolean;
+  /** Database-level settings (ALTER DATABASE ... SET) to carry over from the source. */
+  copySettings: string[];
   rules: Rule[];
   safety: SafetyConfig;
 }
@@ -112,6 +114,7 @@ const TOP_LEVEL_KEYS = [
   "prefix",
   "ttl",
   "disableTriggers",
+  "copySettings",
   "rules",
   "safety",
 ];
@@ -430,6 +433,32 @@ function validateSafety(raw: unknown, problems: string[]): SafetyConfig {
 }
 
 /** Validate a parsed config object. Throws a ConfigError listing every problem found. */
+/** Settings that would change who pgbranch acts as while copying them. */
+const UNCOPYABLE_SETTINGS = ["role", "session_authorization"];
+
+function validateCopySettings(raw: unknown, problems: string[]): string[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    problems.push(`copySettings: expected an array of setting names, got ${describe(raw)}`);
+    return [];
+  }
+  const names: string[] = [];
+  raw.forEach((name: unknown, i) => {
+    if (
+      typeof name !== "string" ||
+      !/^[a-z_][a-z0-9_$]*(\.[a-z_][a-z0-9_$]*)*$/i.test(name) ||
+      Buffer.byteLength(name, "utf8") > MAX_IDENTIFIER_BYTES
+    ) {
+      problems.push(`copySettings[${i}]: expected a setting name such as "search_path", got ${describe(name)}`);
+    } else if (UNCOPYABLE_SETTINGS.includes(name.toLowerCase())) {
+      problems.push(`copySettings[${i}]: "${name}" cannot be copied`);
+    } else {
+      names.push(name);
+    }
+  });
+  return names;
+}
+
 export function validateConfig(raw: unknown, file = DEFAULT_CONFIG_FILE): Config {
   const problems: string[] = [];
   if (!isPlainObject(raw)) {
@@ -569,6 +598,7 @@ export function validateConfig(raw: unknown, file = DEFAULT_CONFIG_FILE): Config
     }
   }
 
+  const copySettings = validateCopySettings(raw.copySettings, problems);
   const safety = validateSafety(raw.safety, problems);
 
   if (problems.length > 0) throw new ConfigError(problems, file);
@@ -582,6 +612,7 @@ export function validateConfig(raw: unknown, file = DEFAULT_CONFIG_FILE): Config
     prefix: prefix!,
     ...(ttl !== undefined ? { ttl, ttlMs: ttlMs! } : {}),
     disableTriggers: raw.disableTriggers === true,
+    copySettings,
     rules,
     safety,
   };

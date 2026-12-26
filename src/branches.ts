@@ -4,6 +4,7 @@ import { PgBranchError } from "./errors.ts";
 import { checkOwnership, dropOwnedDatabase } from "./guard.ts";
 import { branchDatabaseName, MAX_IDENTIFIER_BYTES, quoteIdent } from "./identifiers.ts";
 import { type DatabaseInfo, decodeMarker, getDatabase, setMarker } from "./metadata.ts";
+import { applyDatabaseSettings, readDatabaseSettings } from "./settings.ts";
 
 /** SQLSTATE duplicate_database. */
 const DUPLICATE_DATABASE = "42P04";
@@ -146,6 +147,16 @@ export async function createBranch(
         `Created "${database}" but could not tag it as pgbranch's (${err instanceof Error ? err.message : String(err)}). ` +
           `pgbranch will not touch an untagged database: drop "${database}" by hand, then retry.`,
       );
+    }
+    try {
+      // The template only has settings that "pgbranch snapshot" put there.
+      await applyDatabaseSettings(admin, database, await readDatabaseSettings(admin, config.template));
+    } catch (err) {
+      // Don't leave a branch behind that behaves differently from the source.
+      await dropOwnedDatabase(admin, config, database, "branch").catch((dropErr) => {
+        ctx.log(`Could not remove "${database}": ${dropErr instanceof Error ? dropErr.message : String(dropErr)}`);
+      });
+      throw err;
     }
     return result(true, didReset);
   });
