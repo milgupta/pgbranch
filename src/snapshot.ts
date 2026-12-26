@@ -63,9 +63,16 @@ function pgMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/**
+ * Sessions on database $1 that belong to someone. Autovacuum workers are left
+ * out: they come and go by themselves, and CREATE DATABASE cancels them.
+ */
+const OTHER_SESSIONS =
+  "FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid() AND backend_type <> 'autovacuum worker'";
+
 async function countOtherSessions(admin: Client, database: string): Promise<number> {
   const res = await admin.query<{ n: string }>(
-    "SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+    `SELECT count(*)::text AS n ${OTHER_SESSIONS}`,
     [database],
   );
   return Number(res.rows[0]?.n ?? 0);
@@ -84,7 +91,7 @@ async function copySource(
   for (let attempt = 1; ; attempt++) {
     if (forceDisconnect) {
       const killed = await admin.query(
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+        `SELECT pg_terminate_backend(pid) ${OTHER_SESSIONS}`,
         [source],
       );
       if ((killed.rowCount ?? 0) > 0) {
