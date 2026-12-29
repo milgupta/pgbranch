@@ -70,6 +70,9 @@ export interface SafetyConfig {
   allow: string[];
 }
 
+/** Rebuild materialized views from the anonymised data, or leave them without data. */
+export type MaterializedViews = "refresh" | "empty";
+
 export interface Config {
   adminUrlEnv: string;
   branchUrlEnv?: string;
@@ -85,6 +88,8 @@ export interface Config {
    * skips user triggers and foreign-key checks (needs a superuser).
    */
   disableTriggers: boolean;
+  /** What to do with materialized views, whose copied contents predate the rules. */
+  materializedViews: MaterializedViews;
   /** Database-level settings (ALTER DATABASE ... SET) to carry over from the source. */
   copySettings: string[];
   rules: Rule[];
@@ -114,6 +119,7 @@ const TOP_LEVEL_KEYS = [
   "prefix",
   "ttl",
   "disableTriggers",
+  "materializedViews",
   "copySettings",
   "rules",
   "safety",
@@ -559,6 +565,11 @@ export function validateConfig(raw: unknown, file = DEFAULT_CONFIG_FILE): Config
     problems.push(`disableTriggers: expected true or false, got ${describe(raw.disableTriggers)}`);
   }
 
+  const materializedViews = raw.materializedViews ?? "refresh";
+  if (materializedViews !== "refresh" && materializedViews !== "empty") {
+    problems.push(`materializedViews: expected "refresh" or "empty", got ${describe(raw.materializedViews)}`);
+  }
+
   const rules: Rule[] = [];
   if (raw.rules !== undefined && !Array.isArray(raw.rules)) {
     problems.push(`rules: expected an array, got ${describe(raw.rules)}`);
@@ -612,6 +623,7 @@ export function validateConfig(raw: unknown, file = DEFAULT_CONFIG_FILE): Config
     prefix: prefix!,
     ...(ttl !== undefined ? { ttl, ttlMs: ttlMs! } : {}),
     disableTriggers: raw.disableTriggers === true,
+    materializedViews: materializedViews as MaterializedViews,
     copySettings,
     rules,
     safety,

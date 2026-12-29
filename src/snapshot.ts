@@ -14,6 +14,7 @@ import {
   withAdmin,
   withClient,
 } from "./db.ts";
+import { rebuildMaterializedViews, resetStatistics } from "./derived.ts";
 import { PgBranchError } from "./errors.ts";
 import { checkOwnership, dropOwnedDatabase } from "./guard.ts";
 import { derivedDatabaseName, qualifiedTable, quoteIdent, tableKey } from "./identifiers.ts";
@@ -152,6 +153,8 @@ async function anonymise(
           );
         }
       }
+      // Without rules the copy is meant to equal the source, derived data included.
+      if (statements.length > 0) await rebuildMaterializedViews(db, ctx.config.materializedViews, ctx.log);
       await db.query("COMMIT");
     } catch (err) {
       await db.query("ROLLBACK").catch(() => {});
@@ -167,9 +170,10 @@ async function anonymise(
         const key = tableKey(statement.table);
         if (seen.has(key)) continue;
         seen.add(key);
-        await db.query(`VACUUM (FULL, ANALYZE) ${qualifiedTable(statement.table)}`);
+        await db.query(`VACUUM (FULL) ${qualifiedTable(statement.table)}`);
       }
     }
+    if (statements.length > 0) await resetStatistics(db, ctx.log);
   });
 }
 

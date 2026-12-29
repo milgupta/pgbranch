@@ -171,6 +171,12 @@ describe("validateConfig", () => {
     assertProblem({ source: "app", copySettings: ["ROLE"] }, /^copySettings\[0\]: "ROLE" cannot be copied/);
   });
 
+  it("validates materializedViews", () => {
+    assert.equal(validateConfig({ source: "app" }).materializedViews, "refresh");
+    assert.equal(validateConfig({ source: "app", materializedViews: "empty" }).materializedViews, "empty");
+    assertProblem({ source: "app", materializedViews: "keep" }, /^materializedViews: expected "refresh" or "empty"/);
+  });
+
   it("validates ttl and disableTriggers", () => {
     assertProblem({ source: "app", disableTriggers: "yes" }, /^disableTriggers: expected true or false/);
     assert.equal(validateConfig({ source: "app", disableTriggers: true }).disableTriggers, true);

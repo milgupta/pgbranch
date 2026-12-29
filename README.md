@@ -142,6 +142,7 @@ The password is replaced by `****` in `text`, `json` and `env` unless you pass `
 | `branchUrlEnv` | no | | Name of an environment variable with a base URL to use when *printing* branch URLs (different user, password, host, port or query string). Without it, printed URLs use the admin credentials. |
 | `ttl` | no | | Default age for `pgbranch prune`, e.g. `"7d"`. Units: `s`, `m`, `h`, `d`, `w`. |
 | `disableTriggers` | no | `false` | Run the rules with `session_replication_role = replica`: user triggers do not fire and foreign keys are not checked. Needed to hash both sides of a foreign key. Requires superuser. |
+| `materializedViews` | no | `"refresh"` | `"refresh"` rebuilds every materialized view from the anonymised tables; `"empty"` leaves them without data. See [below](#materialized-views-and-planner-statistics). |
 | `copySettings` | no | `[]` | Names of database-level settings (`ALTER DATABASE ... SET`) to copy from the source to every branch, e.g. `["search_path", "timezone"]`. See [below](#database-level-settings). |
 | `rules` | no | `[]` | Anonymisation rules, applied in order. See below. |
 | `safety.mustAnonymise` | no | `[]` | Columns (`schema.table.column`) that must have a rule, whatever they are called. |
@@ -190,9 +191,16 @@ Things worth knowing:
 
 - **The salt.** `hash`, `email`, `name` and `phone` mix in the salt from `saltEnv`. With the same salt, a refreshed snapshot produces the same fake values, so test fixtures and bookmarks keep working. With a different salt, everything changes. Anyone who has the salt can test guesses ("is `alice@example.org` in this table?") against the anonymised data, so treat it like a password.
 - **Foreign keys.** Rewriting a column that other tables reference fails the foreign-key check unless the constraint is `ON UPDATE CASCADE`. To hash both sides consistently, add a `hash` rule for each side and set `"disableTriggers": true`.
-- **Bloat.** Every `UPDATE` leaves a dead copy of each rewritten row behind. After the rules have run, pgbranch runs `VACUUM (FULL, ANALYZE)` on the tables it rewrote so that the dead rows are not copied into every branch. Skip this with `--no-vacuum`.
+- **Bloat.** Every `UPDATE` leaves a dead copy of each rewritten row behind. After the rules have run, pgbranch runs `VACUUM (FULL)` on the tables it rewrote so that the dead rows are not copied into every branch. Skip this with `--no-vacuum`.
 - **`sql` is trusted input.** The expression is pasted into the statement as SQL; that is its purpose. pgbranch sends every rule through the extended query protocol, which cannot carry more than one statement, so `1); DROP TABLE x; --` is rejected by the server. But a single expression can still call any function the admin role may call. Review changes to `sql` rules the way you review code.
 - Everything else in a rule is treated as untrusted. Schema, table and column names are always emitted as quoted identifiers with embedded quotes doubled, names over 63 bytes are rejected rather than truncated, and values (`constant`'s value, the mask character, the e-mail domain, the salt) are bind parameters, not text in the statement. The test suite runs every strategy against tables whose names contain quotes, semicolons and comment markers.
+
+### Materialized views and planner statistics
+
+Postgres keeps copies of column values in two places that a rule on a table does not reach. If there is at least one rule, `snapshot` cleans both:
+
+- **Materialized views** hold the rows they were built from. pgbranch refreshes every populated one from the anonymised tables, in dependency order and in the same transaction as the rules. If a refresh fails, so does the snapshot. Set `"materializedViews": "empty"` if refreshing is too slow or cannot work in the copy; the views then need a `REFRESH` in the branch before they can be queried. Consider it too for a view that reads a foreign table or `dblink`, since a refresh fetches the remote data again, unanonymised.
+- **Planner statistics** include sampled values, which `pg_stats` shows to anyone who may read the column. pgbranch deletes the ones copied from the source and runs `ANALYZE` on the copy. Deleting them needs a superuser. Without one, `snapshot` prints a warning: `ANALYZE` still replaces them for tables that have rows, but not for tables a rule has emptied.
 
 ## The safety check and `pgbranch audit`
 
@@ -225,7 +233,7 @@ IGNORED — look sensitive, allowlisted in safety.allow (1)
 
 **This check is a tripwire, not a privacy guarantee.** It only looks at column names. It knows nothing about a column called `notes` that is full of phone numbers, about JSON documents, or about data that identifies people in combination. Use `safety.mustAnonymise` for columns you know are sensitive, and review `pgbranch audit` when the schema changes.
 
-Partitions are covered by rules on their parent table and are not listed separately. Generated columns are not listed (they are recomputed from the columns they depend on). Views, materialized views and foreign tables are not examined; a materialized view in the copy still holds whatever it held in the source until it is refreshed.
+Partitions are covered by rules on their parent table and are not listed separately. Generated columns are not listed (they are recomputed from the columns they depend on). Views, materialized views and foreign tables are not examined; materialized views are [rebuilt from the anonymised tables](#materialized-views-and-planner-statistics).
 
 ## How copying works, and what it costs
 
@@ -235,7 +243,7 @@ pgbranch uses one mechanism for both steps: `CREATE DATABASE new TEMPLATE old`. 
 
 1. Checks that the template (if it exists) is one pgbranch built, and runs the [safety check](#the-safety-check-and-pgbranch-audit).
 2. `CREATE DATABASE <template>_pgbranch_new TEMPLATE <source>`.
-3. Connects to that copy and runs all rules in one transaction, then vacuums the rewritten tables.
+3. Connects to that copy, runs all rules and refreshes the materialized views in one transaction, then vacuums the rewritten tables and replaces the planner statistics.
 4. In a single transaction on the server: renames the previous template out of the way, renames the new copy to the template name, and marks it `IS_TEMPLATE true, ALLOW_CONNECTIONS false`.
 5. Drops the previous template.
 
@@ -248,7 +256,7 @@ If anything fails before step 4 commits, the half-built copy is dropped and the 
 - **Every copy is a full copy.** This is not copy-on-write. Creating a branch takes time and disk space proportional to the size of the template; a 50 GB template means 50 GB and a 50 GB file copy per pull request. Disk usage is roughly source + template + one template-sized copy per open branch, plus one more template-sized copy while a snapshot is being rebuilt. (PostgreSQL 18 has a `file_copy_method` setting that can clone files on some file systems. pgbranch does nothing to enable or rely on it, and it has not been tested with pgbranch.)
 - **The template is closed to connections.** That is deliberate (it keeps `create` from failing because someone is connected), but it means you inspect the anonymised data by creating a branch, not by connecting to the template.
 - **Creating a branch while the template is being swapped can fail** with a "template is in use" error. Retry.
-- **Snapshot time** is the copy, plus rewriting every table that has a rule, plus `VACUUM FULL` of those tables.
+- **Snapshot time** is the copy, plus rewriting every table that has a rule, plus `VACUUM FULL` of those tables, refreshing all materialized views, and one `ANALYZE` of the copy.
 - **Not everything is copied.** `CREATE DATABASE` copies the contents of the database: schemas, tables, data, extensions, and privileges on objects inside it. Database-level settings (`ALTER DATABASE ... SET ...`) are copied only if you list them in [`copySettings`](#database-level-settings). It does not copy database-level grants (`GRANT CONNECT ON DATABASE ...`). A new database has Postgres's defaults, under which any role that can log in to the server can connect to it. Roles are shared by the whole server, so object ownership and grants inside a branch refer to the same roles as in the source.
 - **Branch ages** come from the creation time that `pgbranch create` recorded, using the clock of the machine that ran it.
 - **Only one snapshot at a time per template.** A second `pgbranch snapshot` for the same template fails immediately while the first is running (advisory lock in the admin connection's database).
@@ -334,7 +342,7 @@ npm run test:unit        # no database needed
 
 The integration tests cover, against a real server: that the source is unchanged after a snapshot; that the template is anonymised, deterministic for a given salt and unique-preserving; create, `--if-not-exists`, `--reset`, list, delete and prune; refusal to touch foreign databases, the source, the template and system databases; the uncovered-sensitive-column failure; a failing rule leaving the previous template intact; and injection attempts through hostile identifiers.
 
-The suite has been run on macOS (arm64) against PostgreSQL 18.7, 17.5, 16.16 and 14.25, using `embedded-postgres` builds of those versions, and passed on each. It has **not** been run against PostgreSQL 13, the oldest version pgbranch claims to support, and not on Linux. The CI workflow is set up to run it against the `postgres:13`, `postgres:14`, `postgres:16` and `postgres:18` images, but at the time of writing that workflow has never run.
+The suite has been run on macOS (arm64) against PostgreSQL 18.7, 17.5, 16.16 and 14.25, using `embedded-postgres` builds of those versions, and passed on each. CI runs it on Linux against the `postgres:13`, `postgres:14`, `postgres:16` and `postgres:18` images.
 
 Source layout:
 
@@ -346,6 +354,7 @@ Source layout:
 | `src/audit.ts` | Column coverage analysis |
 | `src/metadata.ts`, `src/guard.ts` | The ownership marker and the rule for what may be dropped |
 | `src/snapshot.ts` | Building and swapping the template |
+| `src/derived.ts` | Materialized views and planner statistics |
 | `src/branches.ts` | create, url, list, delete, prune |
 | `src/settings.ts` | Copying database-level settings |
 | `src/output.ts`, `src/cli.ts` | Output formats and the command line |
