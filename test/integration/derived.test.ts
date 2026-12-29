@@ -41,8 +41,9 @@ before(async () => {
     `INSERT INTO users (id, email, city) SELECT i, 'real' || i || '@corp.test', 'real city ' || i % 3 FROM generate_series(1, 300) i`,
     `CREATE INDEX ON users (lower(email))`,
     `CREATE STATISTICS users_mcv (mcv) ON city, flag FROM users`,
-    `CREATE TABLE sessions (id integer PRIMARY KEY, token text)`,
-    `INSERT INTO sessions SELECT i, 'real-token-' || i FROM generate_series(1, 300) i`,
+    `CREATE TABLE sessions (id integer PRIMARY KEY, token text, agent text, os text DEFAULT 'x')`,
+    `INSERT INTO sessions SELECT i, 'real-token-' || i, 'real agent ' || i % 3 FROM generate_series(1, 300) i`,
+    `CREATE STATISTICS sessions_mcv (mcv) ON agent, os FROM sessions`,
     `CREATE TABLE session_events (session_id integer REFERENCES sessions, detail text)`,
     `INSERT INTO session_events SELECT i, 'real-detail-' || i FROM generate_series(1, 300) i`,
     // Named so that alphabetical order is the wrong order: a_top reads m_middle (a plain view) reads "Z base".
@@ -66,7 +67,7 @@ after(async () => {
 describe("values Postgres keeps outside the tables", () => {
   it("the source really has them in every place the tests look at", async () => {
     assert.deepEqual(await leaks(names.source), [
-      "Z base.email", "a_top.email", "session_events.detail", "sessions.token",
+      "Z base.email", "a_top.email", "session_events.detail", "sessions.agent", "sessions.token", "sessions_mcv",
       "users.city", "users.email", "users_lower_idx.lower", "users_mcv",
     ]);
   });

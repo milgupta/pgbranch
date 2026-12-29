@@ -92,10 +92,19 @@ export async function rebuildMaterializedViews(
  */
 export async function resetStatistics(db: Client, log: (message: string) => void): Promise<void> {
   // 16384 is the first OID given to an object that is not part of Postgres itself.
+  const version = await db.query<{ num: number }>("SELECT current_setting('server_version_num')::int AS num");
+  const major = Math.floor(version.rows[0]!.num / 10000);
+  // Before Postgres 15 the row of extended statistics is created along with the
+  // statistics object, and ANALYZE fails if it is missing. So blank it instead.
+  const clearExtended =
+    major >= 15
+      ? "DELETE FROM pg_statistic_ext_data WHERE stxoid >= 16384"
+      : "UPDATE pg_statistic_ext_data SET stxdndistinct = NULL, stxddependencies = NULL, stxdmcv = NULL" +
+        `${major >= 14 ? ", stxdexpr = NULL" : ""} WHERE stxoid >= 16384`;
   await db.query("BEGIN");
   try {
     await db.query("DELETE FROM pg_statistic WHERE starelid >= 16384");
-    await db.query("DELETE FROM pg_statistic_ext_data WHERE stxoid >= 16384");
+    await db.query(clearExtended);
     await db.query("COMMIT");
   } catch (err) {
     await db.query("ROLLBACK").catch(() => {});
