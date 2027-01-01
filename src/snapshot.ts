@@ -17,7 +17,7 @@ import {
 import { rebuildMaterializedViews, resetStatistics } from "./derived.ts";
 import { PgBranchError } from "./errors.ts";
 import { checkOwnership, dropOwnedDatabase } from "./guard.ts";
-import { derivedDatabaseName, qualifiedTable, quoteIdent, tableKey } from "./identifiers.ts";
+import { type TableRef, derivedDatabaseName, formatTableRef, qualifiedTable, quoteIdent, tableKey } from "./identifiers.ts";
 import { type Marker, getDatabase, setMarker } from "./metadata.ts";
 import { applyDatabaseSettings, readDatabaseSettings, selectSettings } from "./settings.ts";
 
@@ -126,6 +126,20 @@ async function copySource(
   }
 }
 
+/** Fail if a table that a rule emptied has rows again by the time all rules have run. */
+async function assertStillEmpty(db: Client, table: TableRef): Promise<void> {
+  const res = await db.query<{ filled: boolean }>(
+    `SELECT EXISTS (SELECT FROM ${qualifiedTable(table)}) AS filled`,
+  );
+  if (res.rows[0]?.filled !== true) return;
+  throw new PgBranchError(
+    `${formatTableRef(table)} is not empty although a "truncate" rule emptied it: a later rule set off a trigger that ` +
+      `writes to it, possibly the values the rule replaced.\n` +
+      `Move its "truncate" rule to the end of "rules", or set "disableTriggers": true so that triggers do not fire.`,
+    "PGBRANCH_RULE_FAILED",
+  );
+}
+
 /** Apply the compiled rules inside the build database, all in one transaction. */
 async function anonymise(
   ctx: Context,
@@ -140,6 +154,9 @@ async function anonymise(
       if (ctx.config.disableTriggers) {
         await db.query("SET LOCAL session_replication_role = replica");
       }
+      // Where row-level security applies to this role, an UPDATE skips the rows
+      // it may not see and still succeeds. Make Postgres raise an error instead.
+      await db.query("SET LOCAL row_security = off");
       for (const statement of statements) {
         try {
           const res = await runSingle(db, statement.sql, statementValues(statement, salt));
@@ -147,12 +164,21 @@ async function anonymise(
             `  ${statement.description}${res.rowCount != null && !statement.sql.startsWith("TRUNCATE") ? ` — ${res.rowCount} row(s)` : ""}`,
           );
         } catch (err) {
+          const hint = /row-level security/.test(pgMessage(err))
+            ? "\nRow-level security hides rows from the admin role, so the rule would leave them as they are. " +
+              "Use a role that is a superuser or has BYPASSRLS."
+            : "";
           throw new PgBranchError(
-            `Anonymisation rule "${statement.description}" failed: ${pgMessage(err)}`,
+            `Anonymisation rule "${statement.description}" failed: ${pgMessage(err)}${hint}`,
             "PGBRANCH_RULE_FAILED",
           );
         }
       }
+      for (const statement of statements) {
+        if (statement.sql.startsWith("TRUNCATE")) await assertStillEmpty(db, statement.table);
+      }
+      // Materialized views keep the rows their owner may see, as in the source.
+      await db.query("SET LOCAL row_security TO DEFAULT");
       // Without rules the copy is meant to equal the source, derived data included.
       if (statements.length > 0) await rebuildMaterializedViews(db, ctx.config.materializedViews, ctx.log);
       await db.query("COMMIT");
